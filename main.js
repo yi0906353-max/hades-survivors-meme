@@ -30,6 +30,11 @@ const canvas = document.createElement('canvas');
 if (canvas.style) {
     canvas.style.touchAction = 'none';
 }
+if (typeof canvas.addEventListener === 'function') {
+    canvas.addEventListener('contextmenu', function (ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    });
+}
 document.body.appendChild(canvas);
 const view = { dpr: 0, scale: 1, ox: 0, oy: 0 };
 

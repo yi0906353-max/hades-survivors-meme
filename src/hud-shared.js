@@ -126,7 +126,7 @@ export function renderTopHud(ctx, app, session, headerBand) {
         ctx.fillStyle = HADES.MUTED;
         app.drawFittedText(
             ctx,
-            `v0.2.1 · ${session.currentWave.label}`,
+            `v0.2.2 · ${session.currentWave.label}`,
             x + w - 122,
             iconY,
             218,

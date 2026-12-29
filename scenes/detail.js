@@ -66,7 +66,7 @@ export function createScene() {
             const dx = clickTarget.x - app.session.player.x;
             const dy = clickTarget.y - app.session.player.y;
             const dist = Math.hypot(dx, dy);
-            if (dist <= 12) {
+            if (dist <= 10) {
                 if (mouseHoldId === null) clickTarget = null;
                 return { x: 0, y: 0 };
             }
@@ -81,7 +81,7 @@ export function createScene() {
         if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
             ev.preventDefault();
         }
-        if (code === 'Space') {
+        if (code === 'Space' || code === 'KeyQ' || code === 'KeyR') {
             app.session.audio.unlock();
             if (app.session.castStyxWrath()) app.vibrate();
             app.invalidate();
@@ -546,33 +546,37 @@ export function createScene() {
                     return;
                 }
 
-                // 6) 战斗中按钮优先判定：冥焰神怒（外扩容错热区 + pointerdown 即刻释放，支持边移动边点） / 换战区 / 圣镜流派 / 暂停
-                if (hitRect(p, m.wrathBtn, 16)) {
-                    wrathPressId = e.pointerId;
-                    if (session.castStyxWrath()) {
-                        app.vibrate();
+                // 6) 战斗中按钮优先判定（LOL 鼠标右键直接点地走位不误触按钮）
+                const isMouse = e.pointerType === 'mouse' || (typeof e.button === 'number' && e.button === 2);
+                const isRightClick = typeof e.button === 'number' && e.button === 2;
+                if (!isRightClick) {
+                    if (hitRect(p, m.wrathBtn, 16)) {
+                        wrathPressId = e.pointerId;
+                        if (session.castStyxWrath()) {
+                            app.vibrate();
+                        }
+                        app.invalidate();
+                        return;
                     }
-                    app.invalidate();
-                    return;
-                }
-                if (hitRect(p, m.stageBtn)) {
-                    btnPress = { id: e.pointerId, x: e.clientX, y: e.clientY, kind: 'stage', rect: m.stageBtn, moved: false };
-                    app.invalidate();
-                    return;
-                }
-                if (hitRect(p, m.sanctuaryBtn)) {
-                    btnPress = { id: e.pointerId, x: e.clientX, y: e.clientY, kind: 'sanctuary', rect: m.sanctuaryBtn, moved: false };
-                    app.invalidate();
-                    return;
-                }
-                if (hitRect(p, m.pauseBtn)) {
-                    btnPress = { id: e.pointerId, x: e.clientX, y: e.clientY, kind: 'pause', rect: m.pauseBtn, moved: false };
-                    app.invalidate();
-                    return;
+                    if (hitRect(p, m.stageBtn)) {
+                        btnPress = { id: e.pointerId, x: e.clientX, y: e.clientY, kind: 'stage', rect: m.stageBtn, moved: false };
+                        app.invalidate();
+                        return;
+                    }
+                    if (hitRect(p, m.sanctuaryBtn)) {
+                        btnPress = { id: e.pointerId, x: e.clientX, y: e.clientY, kind: 'sanctuary', rect: m.sanctuaryBtn, moved: false };
+                        app.invalidate();
+                        return;
+                    }
+                    if (hitRect(p, m.pauseBtn)) {
+                        btnPress = { id: e.pointerId, x: e.clientX, y: e.clientY, kind: 'pause', rect: m.pauseBtn, moved: false };
+                        app.invalidate();
+                        return;
+                    }
                 }
 
-                // 7) PC 鼠标点哪去哪（支持单击前往 + 按住鼠标实时跟随）
-                if (e.pointerType === 'mouse') {
+                // 7) LOL 风格 PC 鼠标点哪去哪（左键/右键单击前往 + 按住鼠标实时跟随）
+                if (isMouse) {
                     mouseHoldId = e.pointerId;
                     setMouseTargetFromDesign(p);
                     app.invalidate();
@@ -685,37 +689,51 @@ export function createScene() {
             session.renderWorld(ctx, app, m.heroScreenX, m.heroScreenY);
             app.applyDesignTransform(ctx);
 
-            // 1.5) PC 鼠标点击移动目标落点光圈标记
+            // 1.5) LOL 风格鼠标点击地面四向汇聚箭头 + 双层涟漪落点标记
             if (clickTarget && session.state === GameState.PLAYING && session.player) {
                 const tx = clickTarget.x - (session.player.x - m.heroScreenX);
                 const ty = clickTarget.y - (session.player.y - m.heroScreenY);
+                const frac = clickMarkerPulse > 0 ? (1 - clickMarkerPulse / 0.45) : 1;
                 const now = performance.now();
-                const pulse = 1 + Math.sin(now * 0.012) * 0.14;
+                const breath = 1 + Math.sin(now * 0.014) * 0.12;
                 ctx.save();
                 ctx.translate(tx, ty);
-                if (clickMarkerPulse > 0) {
-                    const frac = 1 - clickMarkerPulse / 0.45;
-                    ctx.globalAlpha = Math.max(0, 0.75 * (1 - frac));
-                    ctx.strokeStyle = HADES.GOLD_BRIGHT;
-                    ctx.lineWidth = 3;
+                if (frac < 1) {
+                    ctx.globalAlpha = Math.max(0, 0.85 * (1 - frac));
+                    ctx.strokeStyle = HADES.JADE_BRIGHT;
+                    ctx.lineWidth = 3.2;
                     ctx.beginPath();
-                    ctx.arc(0, 0, 12 + frac * 34, 0, Math.PI * 2);
+                    ctx.ellipse(0, 0, 14 + frac * 34, (14 + frac * 34) * 0.58, 0, 0, Math.PI * 2);
                     ctx.stroke();
                 }
-                ctx.globalAlpha = 0.88;
-                ctx.strokeStyle = HADES.GOLD_BRIGHT;
-                ctx.lineWidth = 2.6;
+                ctx.globalAlpha = 0.82;
+                ctx.strokeStyle = HADES.JADE_BRIGHT;
+                ctx.lineWidth = 2.4;
                 ctx.beginPath();
-                ctx.arc(0, 0, 14 * pulse, 0, Math.PI * 2);
+                ctx.ellipse(0, 0, 14 * breath, 8.5 * breath, 0, 0, Math.PI * 2);
                 ctx.stroke();
-                ctx.fillStyle = HADES.GOLD_BRIGHT;
-                ctx.beginPath();
-                ctx.moveTo(0, -6);
-                ctx.lineTo(6, 0);
-                ctx.lineTo(0, 6);
-                ctx.lineTo(-6, 0);
-                ctx.closePath();
-                ctx.fill();
+                const arrowDist = frac < 1 ? (30 - frac * 18) : 12 * breath;
+                ctx.globalAlpha = frac < 1 ? 0.95 : 0.72;
+                for (let k = 0; k < 4; k++) {
+                    const a = (k / 4) * Math.PI * 2 + Math.PI * 0.25;
+                    ctx.save();
+                    ctx.rotate(a);
+                    ctx.fillStyle = HADES.INK;
+                    ctx.beginPath();
+                    ctx.moveTo(arrowDist - 2, 0);
+                    ctx.lineTo(arrowDist + 9, -6);
+                    ctx.lineTo(arrowDist + 9, 6);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.fillStyle = HADES.JADE_BRIGHT;
+                    ctx.beginPath();
+                    ctx.moveTo(arrowDist, 0);
+                    ctx.lineTo(arrowDist + 7.5, -4.5);
+                    ctx.lineTo(arrowDist + 7.5, 4.5);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.restore();
+                }
                 ctx.restore();
             }
 
