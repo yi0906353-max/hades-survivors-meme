@@ -152,6 +152,7 @@ export class SurvivorSession {
         this.altars = [];
         this.chests = [];
         this.healthPacks = [];
+        this.hazardZones = [];
         this.player = null;
 
         this._bossesSpawned = new Set();
@@ -160,6 +161,10 @@ export class SurvivorSession {
         this._altarTimer = 0;
         this._eliteTimer = 0;
         this._healthPackTimer = 14;
+        this._hazardTimer = 6;
+        this._campAnchorX = 0;
+        this._campAnchorY = 0;
+        this._campTimer = 0;
         this._pendingLevelUps = 0;
         this._coldTickAccum = 0;
         this._activeAltar = null;
@@ -266,12 +271,17 @@ export class SurvivorSession {
         this.altars.length = 0;
         this.chests.length = 0;
         this.healthPacks.length = 0;
+        this.hazardZones.length = 0;
         this._bossesSpawned.clear();
         this._bossWarnedAt.clear();
         this._spawnAccumulator = 0;
         this._altarTimer = 25;
         this._eliteTimer = 22;
         this._healthPackTimer = 14;
+        this._hazardTimer = 6;
+        this._campAnchorX = 0;
+        this._campAnchorY = 0;
+        this._campTimer = 0;
         this._pendingLevelUps = 0;
         this._coldTickAccum = 0;
         this._activeAltar = null;
@@ -915,6 +925,7 @@ export class SurvivorSession {
         this._updateProjectiles(dt);
         this._updateEnemyProjectiles(dt);
         this._updateMines(dt);
+        this._updateHazardZones(dt, dmgMult);
         this._updateExpOrbs(dt);
         this._updateEncounters(dt, hpMult, dmgMult);
 
@@ -982,14 +993,114 @@ export class SurvivorSession {
     _computeDifficultyMults() {
         const diff = Difficulty[(this.save.settings.difficulty || 'normal').toUpperCase()] || Difficulty.NORMAL;
         const mins = this.gameTime / 60;
-        const hpTimeDiff = 1 + mins * 0.48 + Math.pow(mins, 1.85) * 0.22;
-        const dmgTimeDiff = 1 + mins * 0.34 + Math.pow(mins, 1.5) * 0.08;
+        const hpTimeDiff = 1 + mins * 0.62 + Math.pow(mins, 2.05) * 0.34;
+        const dmgTimeDiff = 1 + mins * 0.40 + Math.pow(mins, 1.55) * 0.11;
         const stageHpMult = this.stageMods?.enemyHpMult ?? 1;
+        // 动态满级反制：超武进化与高等级后怪物持续增强，避免满级后站桩无脑过关
+        const weapons = this.player?.weapons || [];
+        let evolvedCount = 0;
+        let maxedCount = 0;
+        for (const w of weapons) {
+            if (w.isEvolved?.()) evolvedCount++;
+            if ((w.level || 1) >= 5) maxedCount++;
+        }
+        const lv = this.player?.level || 1;
+        const powerHpMult = 1 + evolvedCount * 0.30 + maxedCount * 0.08 + Math.max(0, lv - 10) * 0.05;
+        const powerDmgMult = 1 + evolvedCount * 0.10 + Math.max(0, lv - 12) * 0.03;
         return {
             diff,
-            hpMult: diff.hpMult * hpTimeDiff * stageHpMult,
-            dmgMult: diff.dmgMult * dmgTimeDiff
+            hpMult: diff.hpMult * hpTimeDiff * stageHpMult * powerHpMult,
+            dmgMult: diff.dmgMult * dmgTimeDiff * powerDmgMult
         };
+    }
+
+    // 反站桩天罚红圈 + 中后期/满级深渊赤雷轰炸（逼迫走位躲红圈，无法靠武器清掉）
+    _updateHazardZones(dt, dmgMult) {
+        const p = this.player;
+        if (!p || p.dead) return;
+
+        // 1) 更新并引爆已有预警红圈
+        for (let i = this.hazardZones.length - 1; i >= 0; i--) {
+            const hz = this.hazardZones[i];
+            hz.timer -= dt;
+            if (hz.timer <= 0) {
+                this.effects.weapons.addPillar(hz.x, hz.y, hz.radius * 0.72, 360, HADES.CRIMSON_BRIGHT);
+                this.effects.pulses.emit(hz.x, hz.y, '230,57,70', hz.radius * 1.05);
+                this.effects.ground.emit(hz.x, hz.y, hz.radius * 0.85, HADES.CRIMSON_BRIGHT, 'fire', 0.75);
+                this.createParticles(hz.x, hz.y, HADES.CRIMSON_BRIGHT, 14);
+                this.createParticles(hz.x, hz.y, HADES.GOLD_BRIGHT, 8);
+                if (Math.hypot(p.x - hz.x, p.y - hz.y) <= hz.radius + p.size * 0.45) {
+                    p.takeDamage(hz.damage, this);
+                    this.createFloatingText(hz.antiCamp ? '站桩天罚!' : '赤雷重击!', p.x, p.y - 46, HADES.CRIMSON_BRIGHT, { crit: true });
+                    this.shake(0.32);
+                }
+                this.audio.explosion();
+                this.hazardZones.splice(i, 1);
+            }
+        }
+
+        // Feed 自动托管模式不刷惩罚红圈，仅在玩家亲手操控的详情页启用
+        if (this.mode !== 'detail') return;
+
+        // 2) 反站桩检测（22s 后生效）：持续停留在 30px 半径内超 2.4s 脚下必落赤雷
+        if (this.gameTime >= 22) {
+            if (Math.hypot(p.x - this._campAnchorX, p.y - this._campAnchorY) > 30) {
+                this._campAnchorX = p.x;
+                this._campAnchorY = p.y;
+                this._campTimer = 0;
+            } else {
+                this._campTimer += dt;
+                if (this._campTimer >= 2.4 && this.hazardZones.length < 8) {
+                    this._campTimer = 0.9; // 仍不走位则每 1.5s 连环落雷
+                    this.hazardZones.push({
+                        x: p.x,
+                        y: p.y,
+                        radius: 82,
+                        timer: 1.12,
+                        maxTimer: 1.12,
+                        damage: Math.round(28 * dmgMult),
+                        antiCamp: true
+                    });
+                    this.showBanner('⚠ 站桩锁定 · 速移躲避天罚红圈！', 1.6);
+                }
+            }
+        }
+
+        // 3) 中后期 / 满级周期深渊赤雷封走位（42s 或 Lv.9 或拥有超武后启动）
+        let evolvedCount = 0;
+        let maxedCount = 0;
+        for (const w of p.weapons) {
+            if (w.isEvolved?.()) evolvedCount++;
+            if ((w.level || 1) >= 5) maxedCount++;
+        }
+        const highPressure = this.gameTime >= 42 || p.level >= 9 || evolvedCount > 0 || maxedCount >= 2;
+        if (!highPressure) return;
+
+        this._hazardTimer -= dt;
+        if (this._hazardTimer <= 0 && this.hazardZones.length < 7) {
+            const intensity = Math.min(1, (this.gameTime - 42) / 150 + evolvedCount * 0.25 + Math.max(0, maxedCount - 1) * 0.14);
+            this._hazardTimer = Math.max(1.65, 3.65 - intensity * 1.9);
+            const burst = evolvedCount >= 2 || this.gameTime >= 150 ? 3 : (evolvedCount >= 1 || this.gameTime >= 90 ? 2 : 1);
+            for (let b = 0; b < burst; b++) {
+                let hx = p.x;
+                let hy = p.y;
+                if (b > 0) {
+                    const ang = (Number.isFinite(p.moveAngle) ? p.moveAngle : Math.random() * Math.PI * 2) + (Math.random() - 0.5) * 1.5;
+                    const dist = 95 + Math.random() * 125;
+                    hx = p.x + Math.cos(ang) * dist;
+                    hy = p.y + Math.sin(ang) * dist;
+                }
+                this.hazardZones.push({
+                    x: hx,
+                    y: hy,
+                    radius: b === 0 ? 78 : 70,
+                    timer: 1.32,
+                    maxTimer: 1.32,
+                    damage: Math.round(24 * dmgMult),
+                    antiCamp: false
+                });
+            }
+        }
     }
 
     _applyColdTick(dt) {
@@ -1548,6 +1659,36 @@ export class SurvivorSession {
         for (const h of this.healthPacks) h.render(ctx, font);
         for (const c of this.chests) c.render(ctx, font);
         for (const m of this.mines) m.render(ctx);
+        // 深渊赤雷与反站桩天罚预警红圈（地面优先绘制，警示极清晰）
+        for (const hz of this.hazardZones) {
+            const pct = Math.max(0, Math.min(1, 1 - hz.timer / Math.max(0.01, hz.maxTimer)));
+            ctx.save();
+            ctx.translate(hz.x, hz.y);
+            ctx.fillStyle = hz.antiCamp ? 'rgba(230, 57, 70, 0.24)' : 'rgba(230, 57, 70, 0.16)';
+            ctx.beginPath();
+            ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
+            ctx.fill();
+            // 从中心向外急速充能填满的红盘
+            ctx.fillStyle = hz.antiCamp ? 'rgba(255, 77, 90, 0.42)' : 'rgba(255, 107, 53, 0.34)';
+            ctx.beginPath();
+            ctx.arc(0, 0, Math.max(6, hz.radius * pct), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = HADES.INK;
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.arc(0, 0, hz.radius, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = hz.antiCamp ? '#ff3b4d' : HADES.GOLD_BRIGHT;
+            ctx.lineWidth = 2.6;
+            ctx.stroke();
+            // 中心醒目警示符
+            ctx.fillStyle = HADES.IVORY;
+            ctx.font = `bold 24px ${font}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('!', 0, 1);
+            ctx.restore();
+        }
         for (const e of this.enemies) {
             if (e.boss || (e.x >= worldLeft - cullPad && e.x <= worldRight + cullPad && e.y >= worldTop - cullPad && e.y <= worldBottom + cullPad)) {
                 e.render(ctx);

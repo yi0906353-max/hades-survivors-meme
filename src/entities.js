@@ -42,7 +42,7 @@ export class Player {
         this.comboCooldownMult = 1;
         this.level = 1;
         this.exp = 0;
-        this.expToNext = 78;
+        this.expToNext = 135;
         this.weapons = [];
         this.passives = Object.create(null);
         this.invincible = false;
@@ -188,12 +188,12 @@ export class Player {
     getDamageReduction() { return Math.min(0.55, this._passiveSum('damageReduction') + (this.resonance?.damageReductionBonus || 0)); }
 
     gainExp(amount, game) {
-        this.exp += amount * this.getExpMult();
+        this.exp += amount * 0.78 * this.getExpMult();
         let count = 0;
         while (this.exp >= this.expToNext) {
             this.exp -= this.expToNext;
             this.level++;
-            this.expToNext = Math.floor(this.expToNext * 1.28);
+            this.expToNext = Math.floor(this.expToNext * 1.38 + 45);
             this.hp = Math.min(this.hp + 4, this.maxHp);
             count++;
         }
@@ -405,7 +405,8 @@ export class Enemy {
     }
 
     applyKnockback(fromX, fromY, force = 95) {
-        if (this.boss) force *= 0.18;
+        if (this.boss) force *= 0.14;
+        else if (this.isElite) force *= 0.42;
         const dx = this.x - fromX;
         const dy = this.y - fromY;
         const d = Math.hypot(dx, dy) || 1;
