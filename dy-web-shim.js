@@ -2,8 +2,13 @@
 (function () {
     const STORAGE_KEY = 'hades_survivors_meme_v2_archive';
     let currentScene = 'feed';
+    let userActivated = false;
     const lifecycleListeners = new Set();
     const safeAreaListeners = new Set();
+
+    function markUserActivated() { userActivated = true; }
+    window.addEventListener('pointerdown', markUserActivated, { passive: true, once: true });
+    window.addEventListener('keydown', markUserActivated, { passive: true, once: true });
 
     function buildSafeSnapshot() {
         const w = Math.max(1, window.innerWidth || 390);
@@ -84,6 +89,7 @@
         },
         setPreferredFramesPerSecond() {},
         vibrateShort() {
+            if (!userActivated) return;
             try {
                 if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
                     navigator.vibrate(16);

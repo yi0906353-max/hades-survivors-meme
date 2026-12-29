@@ -25,12 +25,26 @@ export function createScene() {
     let cachedBox = null;
     let cachedMetrics = null;
 
-    // 隐形全屏拖动摇杆触点 + PC 键盘方向控制（仅独立网页版增强）
+    // 隐形全屏拖动摇杆触点 + PC 键盘方向控制 + PC 鼠标点哪去哪（仅独立网页版增强）
     let joyPointerId = null;
     let joyOrigin = { x: 0, y: 0 };
     let moveVec = { x: 0, y: 0 };
+    let mouseHoldId = null;
+    let clickTarget = null; // { x, y } 世界坐标
+    let clickMarkerPulse = 0;
     const keysDown = new Set();
     let keyListenerBound = false;
+
+    function setMouseTargetFromDesign(p) {
+        if (!app || !app.session?.player) return;
+        const m = metrics();
+        const player = app.session.player;
+        clickTarget = {
+            x: p.x + (player.x - m.heroScreenX),
+            y: p.y + (player.y - m.heroScreenY)
+        };
+        clickMarkerPulse = 0.45;
+    }
 
     function getCombinedMoveVec() {
         let kx = 0;
@@ -40,8 +54,23 @@ export function createScene() {
         if (keysDown.has('KeyW') || keysDown.has('ArrowUp')) ky -= 1;
         if (keysDown.has('KeyS') || keysDown.has('ArrowDown')) ky += 1;
         if (kx !== 0 || ky !== 0) {
+            clickTarget = null;
             const len = Math.hypot(kx, ky) || 1;
             return { x: kx / len, y: ky / len };
+        }
+        if (joyPointerId !== null) {
+            clickTarget = null;
+            return moveVec;
+        }
+        if (clickTarget && app?.session?.state === GameState.PLAYING && app.session.player && !app.session.player.dead) {
+            const dx = clickTarget.x - app.session.player.x;
+            const dy = clickTarget.y - app.session.player.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist <= 12) {
+                if (mouseHoldId === null) clickTarget = null;
+                return { x: 0, y: 0 };
+            }
+            return { x: dx / dist, y: dy / dist };
         }
         return moveVec;
     }
@@ -310,6 +339,8 @@ export function createScene() {
 
     function resetJoystick() {
         joyPointerId = null;
+        mouseHoldId = null;
+        clickTarget = null;
         moveVec.x = 0;
         moveVec.y = 0;
     }
@@ -385,6 +416,11 @@ export function createScene() {
 
         update(dt) {
             if (!app) return false;
+            if (clickMarkerPulse > 0) clickMarkerPulse = Math.max(0, clickMarkerPulse - dt);
+            if (app.session.state !== GameState.PLAYING) {
+                mouseHoldId = null;
+                clickTarget = null;
+            }
             app.session.update(dt, getCombinedMoveVec());
             return app.session.state === GameState.PLAYING ||
                 app.session.bannerTimer > 0 ||
@@ -535,13 +571,31 @@ export function createScene() {
                     return;
                 }
 
-                // 7) 安全区内其余空白位置起手：隐形全屏拖屏走位（仅在无摇杆触点占用时接管）
+                // 7) PC 鼠标点哪去哪（支持单击前往 + 按住鼠标实时跟随）
+                if (e.pointerType === 'mouse') {
+                    mouseHoldId = e.pointerId;
+                    setMouseTargetFromDesign(p);
+                    app.invalidate();
+                    return;
+                }
+
+                // 8) 触屏安全区内其余空白位置起手：隐形全屏拖屏走位（仅在无摇杆触点占用时接管）
                 if (joyPointerId === null && app.isPointInteractive(p, { avoidGap: 6 })) {
                     joyPointerId = e.pointerId;
                     joyOrigin = { x: p.x, y: p.y };
                     moveVec.x = 0;
                     moveVec.y = 0;
                     app.invalidate();
+                }
+                return;
+            }
+
+            if (mouseHoldId !== null && e.pointerId === mouseHoldId) {
+                if (type === 'pointermove') {
+                    setMouseTargetFromDesign(p);
+                    app.invalidate();
+                } else {
+                    mouseHoldId = null;
                 }
                 return;
             }
@@ -630,6 +684,40 @@ export function createScene() {
             // 1) 100% 铺满视口的哈迪斯冥界战场
             session.renderWorld(ctx, app, m.heroScreenX, m.heroScreenY);
             app.applyDesignTransform(ctx);
+
+            // 1.5) PC 鼠标点击移动目标落点光圈标记
+            if (clickTarget && session.state === GameState.PLAYING && session.player) {
+                const tx = clickTarget.x - (session.player.x - m.heroScreenX);
+                const ty = clickTarget.y - (session.player.y - m.heroScreenY);
+                const now = performance.now();
+                const pulse = 1 + Math.sin(now * 0.012) * 0.14;
+                ctx.save();
+                ctx.translate(tx, ty);
+                if (clickMarkerPulse > 0) {
+                    const frac = 1 - clickMarkerPulse / 0.45;
+                    ctx.globalAlpha = Math.max(0, 0.75 * (1 - frac));
+                    ctx.strokeStyle = HADES.GOLD_BRIGHT;
+                    ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 12 + frac * 34, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+                ctx.globalAlpha = 0.88;
+                ctx.strokeStyle = HADES.GOLD_BRIGHT;
+                ctx.lineWidth = 2.6;
+                ctx.beginPath();
+                ctx.arc(0, 0, 14 * pulse, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.fillStyle = HADES.GOLD_BRIGHT;
+                ctx.beginPath();
+                ctx.moveTo(0, -6);
+                ctx.lineTo(6, 0);
+                ctx.lineTo(0, 6);
+                ctx.lineTo(-6, 0);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+            }
 
             // 2) 顶部状态石碑 + 三键战术栏（换战区 | 圣镜/流派 | 冥想驻留）
             renderTopHud(ctx, app, session, m.headerBand);
